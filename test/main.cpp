@@ -426,3 +426,84 @@ TEST_CASE("cb_iterator complies to InputIterator")
     cbt::const_iterator non_c_it = it;
     non_c_it                     = it;
 }
+
+#ifndef JM_CIRCULAR_BUFFER_CXX_OLD
+TEST_CASE("wrapped copy and move")
+{
+    jm::circular_buffer<int, 7> cb;
+    for(int i = 0; i < 20; ++i)
+        cb.push_back(i);
+
+    auto copied = cb;
+    REQUIRE(copied.size() == cb.size());
+    REQUIRE(std::equal(cb.begin(), cb.end(), copied.begin()));
+
+    auto& copied_ref = copied;
+    copied           = copied_ref;
+    REQUIRE(copied.size() == cb.size());
+    REQUIRE(std::equal(cb.begin(), cb.end(), copied.begin()));
+
+    auto moved = std::move(copied);
+    REQUIRE(moved.size() == cb.size());
+    REQUIRE(std::equal(cb.begin(), cb.end(), moved.begin()));
+
+    jm::circular_buffer<leak_checker, 5> ncb;
+    for(int i = 0; i < 12; ++i)
+        ncb.push_back({});
+    auto ncopied = ncb;
+    REQUIRE(ncopied.size() == ncb.size());
+    auto nmoved = std::move(ncopied);
+    REQUIRE(nmoved.size() == ncb.size());
+}
+
+TEST_CASE("trivially copyable types with deleted copy or move constructors")
+{
+    struct move_only_trivial {
+        int value;
+        move_only_trivial() = default;
+        explicit move_only_trivial(int v) : value(v) {}
+        move_only_trivial(const move_only_trivial&)            = delete;
+        move_only_trivial& operator=(const move_only_trivial&) = delete;
+        move_only_trivial(move_only_trivial&&)                 = default;
+        move_only_trivial& operator=(move_only_trivial&&)      = default;
+    };
+
+    struct copy_only_trivial {
+        int value;
+        copy_only_trivial() = default;
+        explicit copy_only_trivial(int v) : value(v) {}
+        copy_only_trivial(const copy_only_trivial&)            = default;
+        copy_only_trivial& operator=(const copy_only_trivial&) = default;
+        copy_only_trivial(copy_only_trivial&&)                 = delete;
+        copy_only_trivial& operator=(copy_only_trivial&&)      = delete;
+    };
+
+    jm::circular_buffer<std::atomic<int>, 4> ab;
+    for(int i = 0; i < 7; ++i)
+        ab.emplace_back(i);
+    REQUIRE(ab.size() == 4);
+    int expected = 3;
+    for(auto& item : ab)
+        REQUIRE(item.load() == expected++);
+    ab.clear();
+    REQUIRE(ab.empty());
+
+    jm::circular_buffer<move_only_trivial, 5> mb;
+    for(int i = 0; i < 8; ++i)
+        mb.emplace_back(i);
+    auto mb_moved = std::move(mb);
+    REQUIRE(mb_moved.size() == 5);
+    expected = 3;
+    for(auto& item : mb_moved)
+        REQUIRE(item.value == expected++);
+
+    jm::circular_buffer<copy_only_trivial, 5> cb;
+    for(int i = 0; i < 8; ++i)
+        cb.emplace_back(i);
+    auto cb_copied = cb;
+    REQUIRE(cb_copied.size() == 5);
+    expected = 3;
+    for(auto& item : cb_copied)
+        REQUIRE(item.value == expected++);
+}
+#endif

@@ -333,7 +333,7 @@ namespace jm {
 
 #if !defined(JM_CIRCULAR_BUFFER_CXX_OLD)
 
-        inline void copy_buffer_impl(const circular_buffer& other, std::true_type) JM_CB_NOEXCEPT
+        inline void raw_copy_buffer(const circular_buffer& other) JM_CB_NOEXCEPT
         {
             const size_type n = other._size;
             if(n == 0)
@@ -342,13 +342,22 @@ namespace jm {
             const size_type first_len  = (n <= N - other._head) ? n : (N - other._head);
             const size_type second_len = n - first_len;
 
-            std::memcpy(_buffer, other._buffer + other._head, first_len * sizeof(storage_type));
+            std::memcpy(static_cast<void*>(_buffer),
+                        static_cast<const void*>(other._buffer + other._head),
+                        first_len * sizeof(storage_type));
             if(second_len != 0)
-                std::memcpy(_buffer + first_len, other._buffer, second_len * sizeof(storage_type));
+                std::memcpy(static_cast<void*>(_buffer + first_len),
+                            static_cast<const void*>(other._buffer),
+                            second_len * sizeof(storage_type));
 
             _head = 0;
             _tail = n - 1;
             _size = n;
+        }
+
+        inline void copy_buffer_impl(const circular_buffer& other, std::true_type) JM_CB_NOEXCEPT
+        {
+            raw_copy_buffer(other);
         }
 
         inline void copy_buffer_impl(const circular_buffer& other, std::false_type)
@@ -385,12 +394,13 @@ namespace jm {
                 other,
                 std::integral_constant<bool,
                                        std::is_trivially_copyable<T>::value &&
+                                           std::is_trivially_copy_constructible<T>::value &&
                                            std::is_trivially_destructible<T>::value>());
         }
 
         inline void move_buffer_impl(circular_buffer&& other, std::true_type) JM_CB_NOEXCEPT
         {
-            copy_buffer_impl(other, std::true_type());
+            raw_copy_buffer(other);
         }
 
         inline void move_buffer_impl(circular_buffer&& other, std::false_type)
@@ -428,6 +438,7 @@ namespace jm {
                 std::move(other),
                 std::integral_constant<bool,
                                        std::is_trivially_copyable<T>::value &&
+                                           std::is_trivially_move_constructible<T>::value &&
                                            std::is_trivially_destructible<T>::value>());
         }
 
