@@ -6,6 +6,7 @@
 #include <numeric>
 #include <vector>
 #include <atomic>
+#include "trivial_types.hpp"
 
 std::uint64_t num_constructions = 0;
 std::uint64_t num_deletions     = 0;
@@ -426,3 +427,132 @@ TEST_CASE("cb_iterator complies to InputIterator")
     cbt::const_iterator non_c_it = it;
     non_c_it                     = it;
 }
+
+#ifndef JM_CIRCULAR_BUFFER_CXX_OLD
+TEST_CASE("wrapped copy and move")
+{
+    jm::circular_buffer<int, 7> cb;
+    for(int i = 0; i < 20; ++i)
+        cb.push_back(i);
+
+    auto copied = cb;
+    REQUIRE(copied.size() == cb.size());
+    REQUIRE(std::equal(cb.begin(), cb.end(), copied.begin()));
+
+    auto& copied_ref = copied;
+    copied           = copied_ref;
+    REQUIRE(copied.size() == cb.size());
+    REQUIRE(std::equal(cb.begin(), cb.end(), copied.begin()));
+
+    copied = std::move(copied_ref);
+    REQUIRE(copied.size() == cb.size());
+    REQUIRE(std::equal(cb.begin(), cb.end(), copied.begin()));
+
+    auto moved = std::move(copied);
+    REQUIRE(moved.size() == cb.size());
+    REQUIRE(std::equal(cb.begin(), cb.end(), moved.begin()));
+
+    jm::circular_buffer<leak_checker, 5> ncb;
+    for(int i = 0; i < 12; ++i)
+        ncb.push_back({});
+    auto ncopied = ncb;
+    REQUIRE(ncopied.size() == ncb.size());
+    auto nmoved = std::move(ncopied);
+    REQUIRE(nmoved.size() == ncb.size());
+}
+
+TEST_CASE("throwing copy and move constructors clean up wrapped elements")
+{
+    struct copy_error {};
+    struct move_error {};
+    struct element {
+        int& live;
+        int& fail_at;
+        int  value;
+
+        element(int& count, int& fail, int v) : live(count), fail_at(fail), value(v)
+        {
+            ++live;
+        }
+        element(const element& other)
+            : live(other.live), fail_at(other.fail_at), value(other.value)
+        {
+            if(value == fail_at)
+                throw copy_error{};
+            ++live;
+        }
+        element(element&& other)
+            : live(other.live), fail_at(other.fail_at), value(other.value)
+        {
+            if(value == fail_at)
+                throw move_error{};
+            ++live;
+        }
+        ~element() { --live; }
+    };
+
+    using buffer = jm::circular_buffer<element, 4>;
+    int live = 0;
+    int fail_at = 0;
+    {
+        buffer source;
+        // Logical values 1, 2, 3, 4 occupy physical slots 2, 3, 0, 1.
+        for(int i = 0; i <= 4; ++i)
+            source.emplace_back(live, fail_at, i);
+
+        for(fail_at = 1; fail_at <= 4; ++fail_at) {
+            CAPTURE(fail_at);
+            REQUIRE_THROWS_AS(buffer{source}, copy_error);
+            REQUIRE(live == 4);
+            REQUIRE_THROWS_AS(buffer{std::move(source)}, move_error);
+            REQUIRE(live == 4);
+
+            buffer dest;
+            dest.emplace_back(live, fail_at, 0);
+            REQUIRE_THROWS_AS(dest = source, copy_error);
+            REQUIRE(dest.size() == static_cast<std::size_t>(fail_at - 1));
+            REQUIRE(live == 4 + fail_at - 1);
+            REQUIRE_THROWS_AS(dest = std::move(source), move_error);
+            REQUIRE(dest.size() == static_cast<std::size_t>(fail_at - 1));
+            REQUIRE(live == 4 + fail_at - 1);
+            dest.emplace_back(live, fail_at, fail_at);
+            int expected = 1;
+            for(const auto& item : dest)
+                REQUIRE(item.value == expected++);
+            REQUIRE(dest.back().value == fail_at);
+        }
+    }
+    REQUIRE(live == 0);
+}
+
+TEST_CASE("trivially copyable types with deleted copy or move constructors")
+{
+    jm::circular_buffer<std::atomic<int>, 4> ab;
+    for(int i = 0; i < 7; ++i)
+        ab.emplace_back(i);
+    REQUIRE(ab.size() == 4);
+    int expected = 3;
+    for(auto& item : ab)
+        REQUIRE(item.load() == expected++);
+    ab.clear();
+    REQUIRE(ab.empty());
+
+    jm::circular_buffer<move_only_trivial, 5> mb;
+    for(int i = 0; i < 8; ++i)
+        mb.emplace_back(i);
+    auto mb_moved = std::move(mb);
+    REQUIRE(mb_moved.size() == 5);
+    expected = 3;
+    for(auto& item : mb_moved)
+        REQUIRE(item.value == expected++);
+
+    jm::circular_buffer<copy_only_trivial, 5> cb;
+    for(int i = 0; i < 8; ++i)
+        cb.emplace_back(i);
+    auto cb_copied = cb;
+    REQUIRE(cb_copied.size() == 5);
+    expected = 3;
+    for(auto& item : cb_copied)
+        REQUIRE(item.value == expected++);
+}
+#endif

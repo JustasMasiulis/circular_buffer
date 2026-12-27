@@ -38,4 +38,22 @@ if (JM_CIRCULAR_BUFFER_BUILD_TESTS)
 	enable_testing()
 
 	ParseAndAddCatchTests (${TEST_APP_NAME})
+
+	if (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT MSVC)
+		add_executable(no_exceptions test/no_exceptions.cpp)
+		target_link_libraries(no_exceptions circular_buffer)
+		target_compile_options(no_exceptions PRIVATE -fno-exceptions)
+		add_test(NAME no_exceptions COMMAND no_exceptions)
+	endif()
+
+	# Each target must fail to compile because the element constructor is deleted.
+	foreach(case COPY_ATOMIC MOVE_ATOMIC COPY_MOVE_ONLY MOVE_COPY_ONLY)
+		set(target reject_${case})
+		add_executable(${target} EXCLUDE_FROM_ALL test/deleted_constructor.cpp)
+		target_link_libraries(${target} circular_buffer)
+		target_compile_definitions(${target} PRIVATE ${case})
+		add_test(NAME ${target} COMMAND ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR}
+			--config $<CONFIG> --target ${target})
+		set_tests_properties(${target} PROPERTIES WILL_FAIL TRUE RUN_SERIAL TRUE)
+	endforeach()
 endif()

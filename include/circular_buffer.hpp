@@ -19,6 +19,7 @@
 
 #include <iterator>
 #include <algorithm>
+#include <cstring>
 #include <stdexcept>
 
 #if !defined(JM_CIRCULAR_BUFFER_CXX_OLD)
@@ -85,18 +86,33 @@ namespace jm {
 
     namespace detail {
 
-        template<class size_type, size_type N>
+        template<class size_type, size_type N, bool IsPow2 = (N != 0) && ((N & (N - 1)) == 0)>
         struct cb_index_wrapper {
             inline static JM_CB_CONSTEXPR size_type increment(size_type value)
                 JM_CB_NOEXCEPT
             {
-                return (value + 1) % N;
+                return (value + 1 == N) ? 0 : (value + 1);
             }
 
             inline static JM_CB_CONSTEXPR size_type decrement(size_type value)
                 JM_CB_NOEXCEPT
             {
-                return (value + N - 1) % N;
+                return (value == 0) ? (N - 1) : (value - 1);
+            }
+        };
+
+        template<class size_type, size_type N>
+        struct cb_index_wrapper<size_type, N, true> {
+            inline static JM_CB_CONSTEXPR size_type increment(size_type value)
+                JM_CB_NOEXCEPT
+            {
+                return (value + 1) & (N - 1);
+            }
+
+            inline static JM_CB_CONSTEXPR size_type decrement(size_type value)
+                JM_CB_NOEXCEPT
+            {
+                return (value - 1) & (N - 1);
             }
         };
 
@@ -315,6 +331,114 @@ namespace jm {
 
         inline void destroy(size_type idx) JM_CB_NOEXCEPT { _buffer[idx]._value.~T(); }
 
+#if !defined(JM_CIRCULAR_BUFFER_CXX_OLD)
+
+        size_type first_segment_size() const JM_CB_NOEXCEPT
+        {
+            return (std::min)(_size, N - _head);
+        }
+
+        inline void raw_copy_buffer(const circular_buffer& other) JM_CB_NOEXCEPT
+        {
+            const size_type n = other._size;
+            if(n == 0)
+                return;
+
+            const size_type first_len  = other.first_segment_size();
+            const size_type second_len = n - first_len;
+
+            std::memcpy(static_cast<void*>(_buffer),
+                        static_cast<const void*>(other._buffer + other._head),
+                        first_len * sizeof(storage_type));
+            if(second_len != 0)
+                std::memcpy(static_cast<void*>(_buffer + first_len),
+                            static_cast<const void*>(other._buffer),
+                            second_len * sizeof(storage_type));
+
+            _head = 0;
+            _tail = n - 1;
+            _size = n;
+        }
+
+        inline void copy_buffer_impl(const circular_buffer& other, std::true_type) JM_CB_NOEXCEPT
+        {
+            raw_copy_buffer(other);
+        }
+
+        // Both segments fill an empty destination starting at slot zero.
+        // Only count constructed elements so clear() is safe if construction throws.
+        template<class U>
+        inline void append_linear(U&& value)
+        {
+            new(JM_CB_ADDRESSOF(_buffer[_size]._value)) T(std::forward<U>(value));
+            _head = 0;
+            _tail = _size;
+            ++_size;
+        }
+
+        inline void copy_buffer_impl(const circular_buffer& other, std::false_type)
+        {
+            const size_type first_len  = other.first_segment_size();
+            const size_type second_len = other._size - first_len;
+            for(size_type i = 0; i < first_len; ++i)
+                append_linear(other._buffer[other._head + i]._value);
+            for(size_type i = 0; i < second_len; ++i)
+                append_linear(other._buffer[i]._value);
+        }
+
+        inline void copy_buffer(const circular_buffer& other)
+        {
+            copy_buffer_impl(
+                other,
+                std::integral_constant<bool,
+                                       std::is_trivially_copyable<T>::value &&
+                                           std::is_trivially_copy_constructible<T>::value &&
+                                           std::is_trivially_destructible<T>::value>());
+        }
+
+        inline void move_buffer_impl(circular_buffer&& other, std::true_type) JM_CB_NOEXCEPT
+        {
+            raw_copy_buffer(other);
+        }
+
+        inline void move_buffer_impl(circular_buffer&& other, std::false_type)
+        {
+            const size_type first_len  = other.first_segment_size();
+            const size_type second_len = other._size - first_len;
+            for(size_type i = 0; i < first_len; ++i)
+                append_linear(std::move(other._buffer[other._head + i]._value));
+            for(size_type i = 0; i < second_len; ++i)
+                append_linear(std::move(other._buffer[i]._value));
+        }
+
+        inline void move_buffer(circular_buffer&& other)
+        {
+            move_buffer_impl(
+                std::move(other),
+                std::integral_constant<bool,
+                                       std::is_trivially_copyable<T>::value &&
+                                           std::is_trivially_move_constructible<T>::value &&
+                                           std::is_trivially_destructible<T>::value>());
+        }
+
+        JM_CB_CXX14_CONSTEXPR void clear_impl(std::true_type) JM_CB_NOEXCEPT
+        {
+            _size = 0;
+            _head = 1;
+            _tail = 0;
+        }
+
+        JM_CB_CXX14_CONSTEXPR void clear_impl(std::false_type) JM_CB_NOEXCEPT
+        {
+            while(_size != 0)
+                pop_back();
+
+            _head = 1;
+            _tail = 0;
+        }
+
+#else
+
         inline void copy_buffer(const circular_buffer& other)
         {
             const_iterator       first = other.cbegin();
@@ -322,18 +446,6 @@ namespace jm {
 
             for(; first != last; ++first)
                 push_back(*first);
-        }
-
-
-#if !defined(JM_CIRCULAR_BUFFER_CXX_OLD)
-
-        inline void move_buffer(circular_buffer&& other)
-        {
-            iterator       first = other.begin();
-            const iterator last  = other.end();
-
-            for(; first != last; ++first)
-                emplace_back(std::move(*first));
         }
 
 #endif // !defined(JM_CIRCULAR_BUFFER_CXX_OLD)
@@ -398,14 +510,15 @@ namespace jm {
 
 #endif // !defined(JM_CIRCULAR_BUFFER_CXX_OLD)
 
-        circular_buffer(const circular_buffer& other)
-            : _head(1), _tail(0), _size(0), _buffer()
+        circular_buffer(const circular_buffer& other) : circular_buffer()
         {
             copy_buffer(other);
         }
 
         circular_buffer& operator=(const circular_buffer& other)
         {
+            if(this == &other)
+                return *this;
             clear();
             copy_buffer(other);
             return *this;
@@ -413,13 +526,15 @@ namespace jm {
 
 #if !defined(JM_CIRCULAR_BUFFER_CXX_OLD)
 
-        circular_buffer(circular_buffer&& other) : _head(1), _tail(0), _size(0), _buffer()
+        circular_buffer(circular_buffer&& other) : circular_buffer()
         {
             move_buffer(std::move(other));
         }
 
         circular_buffer& operator=(circular_buffer&& other)
         {
+            if(this == &other)
+                return *this;
             clear();
             move_buffer(std::move(other));
             return *this;
@@ -604,11 +719,15 @@ namespace jm {
 
         JM_CB_CXX14_CONSTEXPR void clear() JM_CB_NOEXCEPT
         {
+#if !defined(JM_CIRCULAR_BUFFER_CXX_OLD)
+            clear_impl(std::integral_constant<bool, JM_CB_IS_TRIVIALLY_DESTRUCTIBLE(T)>());
+#else
             while(_size != 0)
                 pop_back();
 
             _head = 1;
             _tail = 0;
+#endif
         }
 
         /// iterators
