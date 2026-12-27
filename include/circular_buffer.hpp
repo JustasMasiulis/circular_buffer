@@ -333,13 +333,18 @@ namespace jm {
 
 #if !defined(JM_CIRCULAR_BUFFER_CXX_OLD)
 
+        size_type first_segment_size() const JM_CB_NOEXCEPT
+        {
+            return (std::min)(_size, N - _head);
+        }
+
         inline void raw_copy_buffer(const circular_buffer& other) JM_CB_NOEXCEPT
         {
             const size_type n = other._size;
             if(n == 0)
                 return;
 
-            const size_type first_len  = (n <= N - other._head) ? n : (N - other._head);
+            const size_type first_len  = other.first_segment_size();
             const size_type second_len = n - first_len;
 
             std::memcpy(static_cast<void*>(_buffer),
@@ -360,32 +365,25 @@ namespace jm {
             raw_copy_buffer(other);
         }
 
+        // Both segments fill an empty destination starting at slot zero.
+        // Only count constructed elements so clear() is safe if construction throws.
+        template<class U>
+        inline void append_linear(U&& value)
+        {
+            new(JM_CB_ADDRESSOF(_buffer[_size]._value)) T(std::forward<U>(value));
+            _head = 0;
+            _tail = _size;
+            ++_size;
+        }
+
         inline void copy_buffer_impl(const circular_buffer& other, std::false_type)
         {
-            const size_type n = other._size;
-            if(n == 0)
-                return;
-
-            const size_type first_len  = (n <= N - other._head) ? n : (N - other._head);
-            const size_type second_len = n - first_len;
-
-            _head = 0;
-            size_type dst = 0;
-            try {
-                for(size_type i = 0; i < first_len; ++i, ++dst)
-                    new(JM_CB_ADDRESSOF(_buffer[dst]._value)) T(other._buffer[other._head + i]._value);
-                for(size_type i = 0; i < second_len; ++i, ++dst)
-                    new(JM_CB_ADDRESSOF(_buffer[dst]._value)) T(other._buffer[i]._value);
-            }
-            catch(...) {
-                _size = dst;
-                _tail = dst ? (dst - 1) : 0;
-                clear();
-                throw;
-            }
-
-            _tail = n - 1;
-            _size = n;
+            const size_type first_len  = other.first_segment_size();
+            const size_type second_len = other._size - first_len;
+            for(size_type i = 0; i < first_len; ++i)
+                append_linear(other._buffer[other._head + i]._value);
+            for(size_type i = 0; i < second_len; ++i)
+                append_linear(other._buffer[i]._value);
         }
 
         inline void copy_buffer(const circular_buffer& other)
@@ -405,31 +403,12 @@ namespace jm {
 
         inline void move_buffer_impl(circular_buffer&& other, std::false_type)
         {
-            const size_type n = other._size;
-            if(n == 0)
-                return;
-
-            const size_type first_len  = (n <= N - other._head) ? n : (N - other._head);
-            const size_type second_len = n - first_len;
-
-            _head = 0;
-            size_type dst = 0;
-            try {
-                for(size_type i = 0; i < first_len; ++i, ++dst)
-                    new(JM_CB_ADDRESSOF(_buffer[dst]._value))
-                        T(std::move(other._buffer[other._head + i]._value));
-                for(size_type i = 0; i < second_len; ++i, ++dst)
-                    new(JM_CB_ADDRESSOF(_buffer[dst]._value)) T(std::move(other._buffer[i]._value));
-            }
-            catch(...) {
-                _size = dst;
-                _tail = dst ? (dst - 1) : 0;
-                clear();
-                throw;
-            }
-
-            _tail = n - 1;
-            _size = n;
+            const size_type first_len  = other.first_segment_size();
+            const size_type second_len = other._size - first_len;
+            for(size_type i = 0; i < first_len; ++i)
+                append_linear(std::move(other._buffer[other._head + i]._value));
+            for(size_type i = 0; i < second_len; ++i)
+                append_linear(std::move(other._buffer[i]._value));
         }
 
         inline void move_buffer(circular_buffer&& other)
@@ -462,22 +441,11 @@ namespace jm {
 
         inline void copy_buffer(const circular_buffer& other)
         {
-            const size_type n = other._size;
-            if(n == 0)
-                return;
+            const_iterator       first = other.cbegin();
+            const const_iterator last  = other.cend();
 
-            const size_type first_len  = (n <= N - other._head) ? n : (N - other._head);
-            const size_type second_len = n - first_len;
-
-            _head = 0;
-            size_type dst = 0;
-            for(size_type i = 0; i < first_len; ++i, ++dst)
-                new(JM_CB_ADDRESSOF(_buffer[dst]._value)) T(other._buffer[other._head + i]._value);
-            for(size_type i = 0; i < second_len; ++i, ++dst)
-                new(JM_CB_ADDRESSOF(_buffer[dst]._value)) T(other._buffer[i]._value);
-
-            _tail = n - 1;
-            _size = n;
+            for(; first != last; ++first)
+                push_back(*first);
         }
 
 #endif // !defined(JM_CIRCULAR_BUFFER_CXX_OLD)
@@ -542,8 +510,7 @@ namespace jm {
 
 #endif // !defined(JM_CIRCULAR_BUFFER_CXX_OLD)
 
-        circular_buffer(const circular_buffer& other)
-            : _head(1), _tail(0), _size(0), _buffer()
+        circular_buffer(const circular_buffer& other) : circular_buffer()
         {
             copy_buffer(other);
         }
@@ -559,7 +526,7 @@ namespace jm {
 
 #if !defined(JM_CIRCULAR_BUFFER_CXX_OLD)
 
-        circular_buffer(circular_buffer&& other) : _head(1), _tail(0), _size(0), _buffer()
+        circular_buffer(circular_buffer&& other) : circular_buffer()
         {
             move_buffer(std::move(other));
         }

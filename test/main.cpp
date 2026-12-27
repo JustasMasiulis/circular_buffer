@@ -6,6 +6,7 @@
 #include <numeric>
 #include <vector>
 #include <atomic>
+#include "trivial_types.hpp"
 
 std::uint64_t num_constructions = 0;
 std::uint64_t num_deletions     = 0;
@@ -443,6 +444,10 @@ TEST_CASE("wrapped copy and move")
     REQUIRE(copied.size() == cb.size());
     REQUIRE(std::equal(cb.begin(), cb.end(), copied.begin()));
 
+    copied = std::move(copied_ref);
+    REQUIRE(copied.size() == cb.size());
+    REQUIRE(std::equal(cb.begin(), cb.end(), copied.begin()));
+
     auto moved = std::move(copied);
     REQUIRE(moved.size() == cb.size());
     REQUIRE(std::equal(cb.begin(), cb.end(), moved.begin()));
@@ -456,28 +461,72 @@ TEST_CASE("wrapped copy and move")
     REQUIRE(nmoved.size() == ncb.size());
 }
 
+TEST_CASE("throwing copy and move constructors clean up wrapped elements")
+{
+    struct copy_error {};
+    struct move_error {};
+    struct element {
+        int& live;
+        int& fail_at;
+        int  value;
+
+        element(int& count, int& fail, int v) : live(count), fail_at(fail), value(v)
+        {
+            ++live;
+        }
+        element(const element& other)
+            : live(other.live), fail_at(other.fail_at), value(other.value)
+        {
+            if(value == fail_at)
+                throw copy_error{};
+            ++live;
+        }
+        element(element&& other)
+            : live(other.live), fail_at(other.fail_at), value(other.value)
+        {
+            if(value == fail_at)
+                throw move_error{};
+            ++live;
+        }
+        ~element() { --live; }
+    };
+
+    using buffer = jm::circular_buffer<element, 4>;
+    int live = 0;
+    int fail_at = 0;
+    {
+        buffer source;
+        // Logical values 1, 2, 3, 4 occupy physical slots 2, 3, 0, 1.
+        for(int i = 0; i <= 4; ++i)
+            source.emplace_back(live, fail_at, i);
+
+        for(fail_at = 1; fail_at <= 4; ++fail_at) {
+            CAPTURE(fail_at);
+            REQUIRE_THROWS_AS(buffer{source}, copy_error);
+            REQUIRE(live == 4);
+            REQUIRE_THROWS_AS(buffer{std::move(source)}, move_error);
+            REQUIRE(live == 4);
+
+            buffer dest;
+            dest.emplace_back(live, fail_at, 0);
+            REQUIRE_THROWS_AS(dest = source, copy_error);
+            REQUIRE(dest.size() == static_cast<std::size_t>(fail_at - 1));
+            REQUIRE(live == 4 + fail_at - 1);
+            REQUIRE_THROWS_AS(dest = std::move(source), move_error);
+            REQUIRE(dest.size() == static_cast<std::size_t>(fail_at - 1));
+            REQUIRE(live == 4 + fail_at - 1);
+            dest.emplace_back(live, fail_at, fail_at);
+            int expected = 1;
+            for(const auto& item : dest)
+                REQUIRE(item.value == expected++);
+            REQUIRE(dest.back().value == fail_at);
+        }
+    }
+    REQUIRE(live == 0);
+}
+
 TEST_CASE("trivially copyable types with deleted copy or move constructors")
 {
-    struct move_only_trivial {
-        int value;
-        move_only_trivial() = default;
-        explicit move_only_trivial(int v) : value(v) {}
-        move_only_trivial(const move_only_trivial&)            = delete;
-        move_only_trivial& operator=(const move_only_trivial&) = delete;
-        move_only_trivial(move_only_trivial&&)                 = default;
-        move_only_trivial& operator=(move_only_trivial&&)      = default;
-    };
-
-    struct copy_only_trivial {
-        int value;
-        copy_only_trivial() = default;
-        explicit copy_only_trivial(int v) : value(v) {}
-        copy_only_trivial(const copy_only_trivial&)            = default;
-        copy_only_trivial& operator=(const copy_only_trivial&) = default;
-        copy_only_trivial(copy_only_trivial&&)                 = delete;
-        copy_only_trivial& operator=(copy_only_trivial&&)      = delete;
-    };
-
     jm::circular_buffer<std::atomic<int>, 4> ab;
     for(int i = 0; i < 7; ++i)
         ab.emplace_back(i);
